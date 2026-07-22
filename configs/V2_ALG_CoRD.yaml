@@ -1,0 +1,63 @@
+# ALG ablation 2: vanilla CoRD (fixed beta=0.5) on full v2 backbone (RAI+CCB)
+
+cache:
+  atlas_train: distill/cache/teacher_gn2_train.h5
+  atlas_val: distill/cache/teacher_gn2_val.h5
+  jc_train: distill/cache/teacher_part_train.h5
+  jc_val: distill/cache/teacher_part_val.h5
+model:
+  d_teacher: 128
+  d_model: 64
+  ffn_mult: 3
+  num_blocks: 2
+  dropout: 0.05
+  atlas_num_classes: 3
+  jc_num_classes: 10
+  use_domain_token: true
+  use_rai: true
+  gate_bias_init: 0.0
+  gate_per_class: false
+  use_ccb: true
+  ccb_temperature: 1.0
+loss:
+  atlas:
+    a_ce: 1.0
+    a_kd: 0.0
+    T: 4.0
+  jc:
+    a_ce: 1.0
+    a_kd: 0.0
+    T: 4.0
+v2_loss:
+  stu_ce: 0.5
+  gate_anchor: 0.03
+ema:
+  enabled: true
+  decay: 0.999
+train:
+  in_memory: true
+  batch_size: 8192
+  num_workers: 0
+  epochs: 40
+  lr: 0.002
+  weight_decay: 1.0e-05
+  warmup_steps: 800
+  log_every: 200
+  out_dir: distill/runs
+  amp: true
+  time_limit_h: 47.0
+  metric_combined: true
+  metric_bg_weight: 0.05
+  early_stop:
+    enable: true
+    patience: 25
+    min_delta: 0.0001
+cord:
+  mode: repair
+  kappa: 5.0
+  lambda_kd: 1.0
+  beta: 0.5
+  T: 4.0
+  proto_momentum: 0.99
+  proto_warmup_steps: 200
+  use_only_correct_for_proto: true

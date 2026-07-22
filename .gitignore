@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.DS_Store
+runs/
+logs/
+distill/cache/*.h5
+*.ckpt
+*.pt

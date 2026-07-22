@@ -1,0 +1,265 @@
+#!/usr/bin/env python
+"""eval_tiny_test.py — full test-set evaluation for a JetFuseTiny ckpt.
+
+Reports — for both student (raw + EMA) and teacher:
+  - overall acc
+  - per-class acc
+  - ATLAS 1/eps_bg @ 0.60/0.70/0.77/0.85 on (b-vs-u, b-vs-c, c-vs-u, c-vs-b)
+  - JC    1/eps_bg @ 0.30/0.50/0.70   on (every Xxx-vs-QCD)
+
+Output:
+  - stdout pretty tables
+  - JSON file alongside ckpt: <ckpt>.testeval.json  (overwritten)
+
+Usage:
+  python tools/eval_tiny_test.py distill/runs/jftiny_main_fast/best.pt
+  python tools/eval_tiny_test.py distill/runs/jftiny_*/best.pt
+"""
+from __future__ import annotations
+import argparse, json, math, sys
+from pathlib import Path
+import numpy as np
+import torch
+from torch.utils.data import DataLoader
+
+# Make jetfuse import work when launched from repo root.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "distill"))
+from jetfuse.tiny_model    import JetFuseTinyModel, JetFuseTinyConfig
+try:
+    from jetfuse.tiny_model_v2 import JetFuseTinyV2Model, JetFuseTinyV2Config
+    _HAS_V2 = True
+except Exception:
+    _HAS_V2 = False
+from jetfuse.tiny_dataset_fast import InMemoryTeacherEmbDataset, collate_passthrough
+
+
+ATLAS_CLASSES = ["b", "c", "u"]
+JC_CLASSES    = ["QCD","Hbb","Hcc","Hgg","H4q","Hqql","Zqq","Wqq","Tbqq","Tbl"]
+
+
+# -------- per-domain discriminant functions --------
+# ATLAS GN2 (ATL-PHYS-PUB-2023-021, eq.1):
+#   D_b = log( p_b / (f_c * p_c + (1 - f_c) * p_u) ),   f_c = 0.20
+#   D_c = log( p_c / (f_b * p_b + (1 - f_b) * p_u) ),   f_b = 0.30
+# (We don't roll our own here — these are the *official* GN2 discriminants.)
+ATLAS_FC = 0.20
+ATLAS_FB = 0.30
+_EPS = 1e-7
+
+def disc_b(prob):
+    """GN2 b-discriminant. prob: (N,3) with cols [b, c, u]."""
+    return np.log((prob[:, 0] + _EPS) /
+                  (ATLAS_FC * prob[:, 1] + (1.0 - ATLAS_FC) * prob[:, 2] + _EPS))
+
+def disc_c(prob):
+    """GN2 c-discriminant."""
+    return np.log((prob[:, 1] + _EPS) /
+                  (ATLAS_FB * prob[:, 0] + (1.0 - ATLAS_FB) * prob[:, 2] + _EPS))
+
+def disc_ovr(sig, bg):
+    """ParT-paper / weaver convention OvO discriminant for JC:
+    D = P_sig / (P_sig + P_bg).  This is the binary likelihood ratio in
+    the softmax limit and matches Qu+ 2022 Table 7.
+    """
+    def _fn(prob):
+        return prob[:, sig] / (prob[:, sig] + prob[:, bg] + 1e-30)
+    return _fn
+
+
+# -------- bg-pair specifications --------
+# Each entry: (signal_cls, bg_cls, label, score_fn, eps_sig_tuple)
+# ATLAS — GN2 convention (D_b for b-tag, D_c for c-tag; ATLAS WPs).
+ATLAS_BG = [
+    (0, 2, "b-vs-u",  disc_b,            (0.60, 0.70, 0.77, 0.85)),
+    (0, 1, "b-vs-c",  disc_b,            (0.60, 0.70, 0.77, 0.85)),
+    (1, 2, "c-vs-u",  disc_c,            (0.20, 0.30, 0.40)),
+    (1, 0, "c-vs-b",  disc_c,            (0.20, 0.30, 0.40)),
+]
+
+# JC follows ParT (Qu+ 2022, Tab.2). Standard signals @ 0.30 / 0.50;
+# the two semi-leptonic clean classes use much higher eps_sig because
+# QCD bg is already nearly zero at low eps_sig.
+JC_BG = (
+    [(c, 0, f"{JC_CLASSES[c]}-vs-QCD", disc_ovr(c, 0), (0.30, 0.50))
+     for c in range(1, len(JC_CLASSES))
+     if JC_CLASSES[c] not in ("Hqql", "Tbl")]
+    + [(5, 0, "Hqql-vs-QCD", disc_ovr(5, 0), (0.99,))]
+    + [(9, 0, "Tbl-vs-QCD",  disc_ovr(9, 0), (0.995,))]
+)
+
+
+def bg_rej(y, prob, sig, bg, eff, score_fn):
+    """1 / eps_bg at fixed eps_sig.
+
+    score_fn(prob) -> 1D array of per-sample discriminant values.
+    For ATLAS this is GN2's D_b / D_c log-likelihood; for JC it's p_sig - p_bg.
+    """
+    mask_s = (y == sig)
+    mask_b = (y == bg)
+    if mask_s.sum() < 10 or mask_b.sum() < 10:
+        return float("nan")
+    score = score_fn(prob)
+    sig_scores = score[mask_s]
+    thr = np.quantile(sig_scores, 1.0 - eff)
+    eb = float((score[mask_b] >= thr).mean())
+    return float("inf") if eb == 0.0 else 1.0 / eb
+
+
+@torch.no_grad()
+def infer(model, ds, domain, device, batch=4096):
+    dl = DataLoader(ds, batch_size=batch, shuffle=False, num_workers=0,
+                    collate_fn=collate_passthrough)
+    ys, sp, tp = [], [], []
+    rgc = getattr(getattr(model, "cfg", None), "rgc_enabled", False)
+    mc = getattr(model, "cfg", None)
+    need_tl = bool(rgc \
+                   or getattr(mc, "use_rai", False) \
+                   or getattr(mc, "use_ccb", False))
+    for batch_d in dl:
+        e = batch_d["e_t"].to(device, non_blocking=True)
+        y = batch_d["y"]
+        t = batch_d["t_logits"]
+        if need_tl:
+            s_logits = model(e, domain,
+                             t_logits=t.to(device, non_blocking=True))["logits"]
+        else:
+            s_logits = model(e, domain)["logits"]
+        ys.append(y.numpy())
+        sp.append(torch.softmax(s_logits.float().cpu(), dim=-1).numpy())
+        tp.append(torch.softmax(t.float(), dim=-1).numpy())
+    return (np.concatenate(ys), np.concatenate(sp), np.concatenate(tp))
+
+
+def per_class_acc(y, prob, n_cls):
+    pred = prob.argmax(-1)
+    out = {}
+    for c in range(n_cls):
+        m = (y == c)
+        out[c] = float((pred[m] == y[m]).mean()) if m.sum() else float("nan")
+    return out
+
+
+def fmt(x, w=8, p=4):
+    if x is None or (isinstance(x, float) and (math.isnan(x) or math.isinf(x))):
+        return f"{'nan':>{w}s}" if (isinstance(x, float) and math.isnan(x)) else f"{'inf':>{w}s}"
+    return f"{x:>{w}.{p}f}"
+
+
+def report(name, y, sp, tp, classes, bg_pairs):
+    """bg_pairs entries are (sig, bg, label, score_fn, eps_sig_tuple).
+       ATLAS uses GN2's D_b / D_c; JC uses p_sig - p_bg."""
+    print(f"\n========== {name}  N={len(y):,} ==========")
+    s_pred = sp.argmax(-1); t_pred = tp.argmax(-1)
+    print(f"  overall acc:    student={float((s_pred==y).mean()):.4f}  "
+          f"teacher={float((t_pred==y).mean()):.4f}  "
+          f"student-tch agree={float((s_pred==t_pred).mean()):.4f}")
+    print("  per-class acc (student | teacher):")
+    pa_s = per_class_acc(y, sp, len(classes))
+    pa_t = per_class_acc(y, tp, len(classes))
+    for c, name_c in enumerate(classes):
+        print(f"    {name_c:>6s}: {pa_s[c]:.4f} | {pa_t[c]:.4f}  "
+              f"(Δ={pa_s[c]-pa_t[c]:+.4f})")
+
+    print(f"\n  1/eps_bg @ eps_sig (student / teacher  [Δ%]):")
+    out_bg = {}
+    for sig, bg, lab, score_fn, effs in bg_pairs:
+        cells_s, cells_t = [], []
+        for e in effs:
+            rs = bg_rej(y, sp, sig, bg, e, score_fn)
+            rt = bg_rej(y, tp, sig, bg, e, score_fn)
+            cells_s.append((e, rs)); cells_t.append((e, rt))
+            key = f"{lab}@{e:.3f}".rstrip('0').rstrip('.')
+            out_bg[key] = {"stu": rs, "tch": rt, "eps_sig": e}
+        line = []
+        for (e, rs), (_, rt) in zip(cells_s, cells_t):
+            tag = f"@{e:.3f}".rstrip('0').rstrip('.')
+            if math.isnan(rs) or math.isnan(rt):
+                line.append(f"{tag} nan")
+            else:
+                rs_s = "inf" if math.isinf(rs) else f"{rs:.1f}"
+                rt_s = "inf" if math.isinf(rt) else f"{rt:.1f}"
+                if (not math.isinf(rt)) and rt > 0:
+                    if math.isinf(rs):
+                        line.append(f"{tag} {rs_s}/{rt_s} [inf%]")
+                    else:
+                        d = (rs - rt) / rt * 100
+                        line.append(f"{tag} {rs_s}/{rt_s} [{d:+.1f}%]")
+                else:
+                    line.append(f"{tag} {rs_s}/{rt_s}")
+        print(f"    {lab:>20s}  " + "  ".join(f"{c:>26s}" for c in line))
+
+    return {
+        "n": int(len(y)),
+        "overall": {"stu": float((s_pred==y).mean()),
+                    "tch": float((t_pred==y).mean()),
+                    "agree": float((s_pred==t_pred).mean())},
+        "per_class": {classes[c]: {"stu": pa_s[c], "tch": pa_t[c]}
+                      for c in range(len(classes))},
+        "bg_rej": out_bg,
+    }
+
+
+def evaluate_ckpt(ckpt_path, atlas_test, jc_test, device, use_ema):
+    ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    cfg = ck["cfg"]
+    m_cfg_d = dict(cfg["model"])
+    # v2 detection: presence of RAI/CCB-only fields in config
+    is_v2 = any(k in m_cfg_d for k in ("use_rai", "use_ccb", "gate_bias_init",
+                                        "gate_per_class", "ccb_temperature",
+                                        "use_residual"))
+    if is_v2:
+        if not _HAS_V2:
+            raise RuntimeError("checkpoint is v2 but tiny_model_v2 not importable")
+        m_cfg = JetFuseTinyV2Config(**m_cfg_d)
+        model = JetFuseTinyV2Model(m_cfg).to(device).eval()
+    else:
+        m_cfg = JetFuseTinyConfig(**m_cfg_d)
+        model = JetFuseTinyModel(m_cfg).to(device).eval()
+    if use_ema and "ema" in ck and ck["ema"] is not None:
+        sd = ck["ema"]; src = "ema"
+    else:
+        sd = ck["model"]; src = "raw"
+    model.load_state_dict(sd)
+    print(f"\n#### ckpt={ckpt_path}  weights={src}  params={sum(p.numel() for p in model.parameters())/1e3:.1f}k ####")
+
+    out = {"ckpt": str(ckpt_path), "weights": src, "domains": {}}
+
+    if atlas_test:
+        ds_a = InMemoryTeacherEmbDataset(atlas_test, return_logits=True)
+        y, sp, tp = infer(model, ds_a, "atlas", device)
+        out["domains"]["atlas"] = report("ATLAS test", y, sp, tp,
+                                         ATLAS_CLASSES, ATLAS_BG)
+        del ds_a, y, sp, tp
+
+    if jc_test:
+        ds_j = InMemoryTeacherEmbDataset(jc_test, return_logits=True)
+        y, sp, tp = infer(model, ds_j, "jc", device)
+        out["domains"]["jc"] = report("JC test", y, sp, tp,
+                                       JC_CLASSES, JC_BG)
+        del ds_j, y, sp, tp
+
+    # save
+    out_path = Path(str(ckpt_path) + f".testeval.{src}.json")
+    with open(out_path, "w") as fp:
+        json.dump(out, fp, indent=2, default=str)
+    print(f"  [saved] {out_path}")
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("ckpts", nargs="+")
+    ap.add_argument("--atlas-test", default="distill/cache/teacher_gn2_test.h5")
+    ap.add_argument("--jc-test",    default="distill/cache/teacher_part_test.h5")
+    ap.add_argument("--device", default="cuda")
+    ap.add_argument("--use-ema", action="store_true",
+                    help="Use EMA shadow weights instead of raw model weights")
+    args = ap.parse_args()
+    device = torch.device(args.device if torch.cuda.is_available() else "cpu")
+    print(f"[device] {device}")
+    for c in args.ckpts:
+        evaluate_ckpt(c, args.atlas_test, args.jc_test, device, args.use_ema)
+
+
+if __name__ == "__main__":
+    main()
