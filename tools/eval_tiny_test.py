@@ -96,19 +96,36 @@ def bg_rej(y, prob, sig, bg, eff, score_fn):
     score_fn(prob) -> 1D array of per-sample discriminant values.
     For ATLAS this is GN2's D_b / D_c log-likelihood; for JC it's p_sig - p_bg.
     """
+    return bg_rej_detail(y, prob, sig, bg, eff, score_fn)[0]
+
+
+def bg_rej_detail(y, prob, sig, bg, eff, score_fn):
+    """As :func:`bg_rej` but also returns the pieces needed for a *paired*
+    uncertainty on Delta R = R_stu - R_tch.
+
+    Returns ``(R, eps_bg, pass_mask)`` where ``pass_mask`` is the per-background-jet
+    boolean "survives the threshold" indicator, in the ORIGINAL jet order.  Two
+    calls with the same ``y, sig, bg, eff`` (student prob vs teacher prob) return
+    masks over the SAME jets -> elementwise aligned -> a paired contrast
+    (referee #5: this is the correct uncertainty and is far tighter than the
+    unpaired quadrature, since the two taggers agree on ~99% of jets).
+
+    Degenerate: <10 sig or bg jets -> ``(nan, nan, None)``.
+    """
     mask_s = (y == sig)
     mask_b = (y == bg)
     if mask_s.sum() < 10 or mask_b.sum() < 10:
-        return float("nan")
+        return float("nan"), float("nan"), None
     score = score_fn(prob)
-    sig_scores = score[mask_s]
-    thr = np.quantile(sig_scores, 1.0 - eff)
-    eb = float((score[mask_b] >= thr).mean())
-    return float("inf") if eb == 0.0 else 1.0 / eb
+    thr = np.quantile(score[mask_s], 1.0 - eff)
+    passes = score[mask_b] >= thr
+    eb = float(passes.mean())
+    R = float("inf") if eb == 0.0 else 1.0 / eb
+    return R, eb, passes
 
 
 @torch.no_grad()
-def infer(model, ds, domain, device, batch=4096):
+def infer(model, ds, domain, device, batch=4096, no_gate=False):
     dl = DataLoader(ds, batch_size=batch, shuffle=False, num_workers=0,
                     collate_fn=collate_passthrough)
     ys, sp, tp = [], [], []
@@ -117,13 +134,16 @@ def infer(model, ds, domain, device, batch=4096):
     need_tl = bool(rgc \
                    or getattr(mc, "use_rai", False) \
                    or getattr(mc, "use_ccb", False))
+    # referee #4: force the gate to 0 → report the student's own head.
+    gate_ov = 0.0 if no_gate else None
     for batch_d in dl:
         e = batch_d["e_t"].to(device, non_blocking=True)
         y = batch_d["y"]
         t = batch_d["t_logits"]
         if need_tl:
             s_logits = model(e, domain,
-                             t_logits=t.to(device, non_blocking=True))["logits"]
+                             t_logits=t.to(device, non_blocking=True),
+                             gate_override=gate_ov)["logits"]
         else:
             s_logits = model(e, domain)["logits"]
         ys.append(y.numpy())
@@ -158,20 +178,43 @@ def report(name, y, sp, tp, classes, bg_pairs):
     print("  per-class acc (student | teacher):")
     pa_s = per_class_acc(y, sp, len(classes))
     pa_t = per_class_acc(y, tp, len(classes))
+    # paired (same-jet) standard error of the student-minus-teacher difference:
+    #   d_i = 1[stu correct] - 1[tch correct] in {-1,0,1}; SE = std(d)/sqrt(n_c).
+    # Referee #5: this is the correct uncertainty for a comparison on the SAME
+    # jets and is ~10x tighter than the unpaired quadrature (agreement ~0.99).
+    pc_se = {}
+    for c in range(len(classes)):
+        m = (y == c)
+        n_c = int(m.sum())
+        if n_c > 1:
+            d_i = (s_pred[m] == y[m]).astype(float) - (t_pred[m] == y[m]).astype(float)
+            pc_se[c] = float(d_i.std(ddof=1) / math.sqrt(n_c))
+        else:
+            pc_se[c] = float("nan")
+    d_ov = (s_pred == y).astype(float) - (t_pred == y).astype(float)
+    overall_paired_se = float(d_ov.std(ddof=1) / math.sqrt(len(y))) if len(y) > 1 else float("nan")
     for c, name_c in enumerate(classes):
         print(f"    {name_c:>6s}: {pa_s[c]:.4f} | {pa_t[c]:.4f}  "
-              f"(Δ={pa_s[c]-pa_t[c]:+.4f})")
+              f"(Δ={pa_s[c]-pa_t[c]:+.4f} ±{pc_se[c]:.4f} paired)")
 
     print(f"\n  1/eps_bg @ eps_sig (student / teacher  [Δ%]):")
     out_bg = {}
     for sig, bg, lab, score_fn, effs in bg_pairs:
         cells_s, cells_t = [], []
         for e in effs:
-            rs = bg_rej(y, sp, sig, bg, e, score_fn)
-            rt = bg_rej(y, tp, sig, bg, e, score_fn)
+            rs, eps_s, ps = bg_rej_detail(y, sp, sig, bg, e, score_fn)
+            rt, eps_t, pt = bg_rej_detail(y, tp, sig, bg, e, score_fn)
             cells_s.append((e, rs)); cells_t.append((e, rt))
+            # paired joint pass rate over the SAME background jets (referee #5)
+            if ps is not None and pt is not None and ps.size == pt.size:
+                n_bg = int(ps.size)
+                eps_st = float(np.logical_and(ps, pt).mean())
+            else:
+                n_bg, eps_st = 0, float("nan")
             key = f"{lab}@{e:.3f}".rstrip('0').rstrip('.')
-            out_bg[key] = {"stu": rs, "tch": rt, "eps_sig": e}
+            out_bg[key] = {"stu": rs, "tch": rt, "eps_sig": e,
+                           "eps_stu": eps_s, "eps_tch": eps_t,
+                           "eps_st": eps_st, "n_bg": n_bg}
         line = []
         for (e, rs), (_, rt) in zip(cells_s, cells_t):
             tag = f"@{e:.3f}".rstrip('0').rstrip('.')
@@ -194,14 +237,27 @@ def report(name, y, sp, tp, classes, bg_pairs):
         "n": int(len(y)),
         "overall": {"stu": float((s_pred==y).mean()),
                     "tch": float((t_pred==y).mean()),
-                    "agree": float((s_pred==t_pred).mean())},
-        "per_class": {classes[c]: {"stu": pa_s[c], "tch": pa_t[c]}
+                    "agree": float((s_pred==t_pred).mean()),
+                    "paired_se": overall_paired_se},
+        "per_class": {classes[c]: {"stu": pa_s[c], "tch": pa_t[c],
+                                   "n": int((y == c).sum()),
+                                   "paired_se": pc_se[c]}
                       for c in range(len(classes))},
         "bg_rej": out_bg,
     }
 
 
-def evaluate_ckpt(ckpt_path, atlas_test, jc_test, device, use_ema):
+def eval_json_path(ckpt_path, src, no_gate=False):
+    """Raw-JSON path for a ckpt.  Gated vs gate-free outputs never collide.
+
+    Name deliberately avoids the ``test`` prefix: this is a helper, and a
+    ``test``-prefixed name imported into a test module makes pytest collect it
+    as a test (then error on the un-fixtured ``ckpt_path`` param)."""
+    tag = ".nogate" if no_gate else ""
+    return Path(str(ckpt_path) + f".testeval.{src}{tag}.json")
+
+
+def evaluate_ckpt(ckpt_path, atlas_test, jc_test, device, use_ema, no_gate=False):
     ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     cfg = ck["cfg"]
     m_cfg_d = dict(cfg["model"])
@@ -222,26 +278,32 @@ def evaluate_ckpt(ckpt_path, atlas_test, jc_test, device, use_ema):
     else:
         sd = ck["model"]; src = "raw"
     model.load_state_dict(sd)
-    print(f"\n#### ckpt={ckpt_path}  weights={src}  params={sum(p.numel() for p in model.parameters())/1e3:.1f}k ####")
+    has_gate = bool(getattr(m_cfg, "use_rai", False))
+    mode = "NO-GATE (g=0, independent head)" if no_gate else "gated"
+    if no_gate and not has_gate:
+        mode = "NO-GATE requested but model has no gate (no-op)"
+    print(f"\n#### ckpt={ckpt_path}  weights={src}  params={sum(p.numel() for p in model.parameters())/1e3:.1f}k"
+          f"  mode={mode} ####")
 
-    out = {"ckpt": str(ckpt_path), "weights": src, "domains": {}}
+    out = {"ckpt": str(ckpt_path), "weights": src, "no_gate": bool(no_gate),
+           "domains": {}}
 
     if atlas_test:
         ds_a = InMemoryTeacherEmbDataset(atlas_test, return_logits=True)
-        y, sp, tp = infer(model, ds_a, "atlas", device)
+        y, sp, tp = infer(model, ds_a, "atlas", device, no_gate=no_gate)
         out["domains"]["atlas"] = report("ATLAS test", y, sp, tp,
                                          ATLAS_CLASSES, ATLAS_BG)
         del ds_a, y, sp, tp
 
     if jc_test:
         ds_j = InMemoryTeacherEmbDataset(jc_test, return_logits=True)
-        y, sp, tp = infer(model, ds_j, "jc", device)
+        y, sp, tp = infer(model, ds_j, "jc", device, no_gate=no_gate)
         out["domains"]["jc"] = report("JC test", y, sp, tp,
                                        JC_CLASSES, JC_BG)
         del ds_j, y, sp, tp
 
-    # save
-    out_path = Path(str(ckpt_path) + f".testeval.{src}.json")
+    # save — keep gated and gate-free outputs separate (referee #4)
+    out_path = eval_json_path(ckpt_path, src, no_gate=no_gate)
     with open(out_path, "w") as fp:
         json.dump(out, fp, indent=2, default=str)
     print(f"  [saved] {out_path}")
@@ -256,11 +318,17 @@ def main():
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--use-ema", action="store_true",
                     help="Use EMA shadow weights instead of raw model weights")
+    ap.add_argument("--no-gate", action="store_true",
+                    help="Force the reliability gate to 0 (g=0) so the report "
+                         "shows the student's own head, independent of the "
+                         "teacher-trust gate (referee #4). Output gets a "
+                         "'.nogate' suffix so the gated result is preserved.")
     args = ap.parse_args()
     device = torch.device(args.device if torch.cuda.is_available() else "cpu")
     print(f"[device] {device}")
     for c in args.ckpts:
-        evaluate_ckpt(c, args.atlas_test, args.jc_test, device, args.use_ema)
+        evaluate_ckpt(c, args.atlas_test, args.jc_test, device, args.use_ema,
+                      no_gate=args.no_gate)
 
 
 if __name__ == "__main__":

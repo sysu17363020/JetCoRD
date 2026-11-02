@@ -72,12 +72,16 @@ class BgRejConfig:
     pwp_min_bg:  int = 8
 
     # ------ Per-domain class-pairs to optimise ------
-    # ATLAS class indices: b=0, c=1, u=2
+    # ATLAS class indices: b=0, u=1, c=2  (verified against pp_output_*.h5,
+    #   flavour_label 0→b, 1→u, 2→c; see PAPER2_REVISION_ARCHIVE.md §1 B3.
+    #   NOTE the earlier "b=0,c=1,u=2" comment here was the old B1 convention.)
     # JC    class indices: QCD=0, Hbb=1, Hcc=2, Hgg=3, H4q=4,
     #                       Hqql=5, Zqq=6, Wqq=7, Tbqq=8, Tbl=9
     # Default: pairs whose 1/eps_bg we report in the paper, but we ONLY
     # use them for HND (which is hard-negative-mining, not threshold-aware).
     # PWP uses the same pairs with DIFFERENT thresholds (see above).
+    # With the verified ATLAS order the pairs below read:
+    #   (0,2)=b|bg=c, (0,1)=b|bg=u, (1,2)=u|bg=c, (1,0)=u|bg=b.
     atlas_pairs: Sequence[tuple[int, int]] = field(
         default_factory=lambda: ((0, 2), (0, 1), (1, 2), (1, 0)))
     jc_pairs:    Sequence[tuple[int, int]] = field(

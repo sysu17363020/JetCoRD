@@ -1,4 +1,4 @@
-# JetCoRD: Reliability-Aware Cross-Experiment Distillation for Jet Tagging
+# JetCoRD: Reliability-Gated Correction of Jet Taggers over Two Frozen Teachers
 
 Official code release for the paper.
 
@@ -84,6 +84,17 @@ python tools/eval_tiny_test.py runs/run01/best.pt \
 | `V2_AB_CCBonly.yaml` | CCB-only ablation |
 | `V2_AB_base.yaml` | Base v2 minus both RAI and CCB |
 
+## Model checkpoints
+
+Trained student checkpoints (the JetCoRD deliverables, ~82k trainable parameters each) are hosted on the [Releases page](https://github.com/sysu17363020/JetCoRD/releases/latest):
+
+- `jetcord_pcg_headline.pt` — headline PCG student, matching `configs/main_pcg_acord.yaml` (the model behind Tables 1–2).
+- `jetcord_ablation_seeds.zip` — the KD / CoRD / A-CoRD / PCG arms, 10 seeds each (the runs behind Table 4).
+
+Load a checkpoint with the model class in `jetfuse/tiny_model.py`; each file stores the model `state_dict` and the config it was trained with.
+
+The two teachers are **not** redistributed here: the ParT classifier is the public upstream model, and the GN2-type ATLAS flavour tagger is a locally-trained Salt model (see A.2 of the response letter for its exact provenance).
+
 ## Model Architecture
 
 ```
@@ -110,7 +121,7 @@ Teacher_embed (128-d) ──→ Proj(64-d) ──→ [Domain Token] ──→ [C
 
 ```bibtex
 @article{jetcord2025,
-  title={JetCoRD: Reliability-Aware Cross-Experiment Distillation for Jet Tagging},
+  title={JetCoRD: Reliability-Gated Correction of Jet Taggers over Two Frozen Teachers},
   author={...},
   journal={...},
   year={2025}
