@@ -33,7 +33,9 @@ except Exception:
 from jetfuse.tiny_dataset_fast import InMemoryTeacherEmbDataset, collate_passthrough
 
 
-ATLAS_CLASSES = ["b", "c", "u"]
+# GN2 label order verified against pp_output_*.h5: flavour_label 0 → flavour 5
+# (b), 1 → flavour 0 (u/light), 2 → flavour 4 (c). NOT [b, c, u]!
+ATLAS_CLASSES = ["b", "u", "c"]
 JC_CLASSES    = ["QCD","Hbb","Hcc","Hgg","H4q","Hqql","Zqq","Wqq","Tbqq","Tbl"]
 
 
@@ -47,14 +49,14 @@ ATLAS_FB = 0.30
 _EPS = 1e-7
 
 def disc_b(prob):
-    """GN2 b-discriminant. prob: (N,3) with cols [b, c, u]."""
+    """GN2 b-discriminant. prob: (N,3) with cols [b, u, c] (verified order)."""
     return np.log((prob[:, 0] + _EPS) /
-                  (ATLAS_FC * prob[:, 1] + (1.0 - ATLAS_FC) * prob[:, 2] + _EPS))
+                  (ATLAS_FC * prob[:, 2] + (1.0 - ATLAS_FC) * prob[:, 1] + _EPS))
 
 def disc_c(prob):
     """GN2 c-discriminant."""
-    return np.log((prob[:, 1] + _EPS) /
-                  (ATLAS_FB * prob[:, 0] + (1.0 - ATLAS_FB) * prob[:, 2] + _EPS))
+    return np.log((prob[:, 2] + _EPS) /
+                  (ATLAS_FB * prob[:, 0] + (1.0 - ATLAS_FB) * prob[:, 1] + _EPS))
 
 def disc_ovr(sig, bg):
     """ParT-paper / weaver convention OvO discriminant for JC:
@@ -70,10 +72,10 @@ def disc_ovr(sig, bg):
 # Each entry: (signal_cls, bg_cls, label, score_fn, eps_sig_tuple)
 # ATLAS — GN2 convention (D_b for b-tag, D_c for c-tag; ATLAS WPs).
 ATLAS_BG = [
-    (0, 2, "b-vs-u",  disc_b,            (0.60, 0.70, 0.77, 0.85)),
-    (0, 1, "b-vs-c",  disc_b,            (0.60, 0.70, 0.77, 0.85)),
-    (1, 2, "c-vs-u",  disc_c,            (0.20, 0.30, 0.40)),
-    (1, 0, "c-vs-b",  disc_c,            (0.20, 0.30, 0.40)),
+    (0, 1, "b-vs-u",  disc_b,            (0.60, 0.70, 0.77, 0.85)),
+    (0, 2, "b-vs-c",  disc_b,            (0.60, 0.70, 0.77, 0.85)),
+    (2, 1, "c-vs-u",  disc_c,            (0.20, 0.30, 0.40)),
+    (2, 0, "c-vs-b",  disc_c,            (0.20, 0.30, 0.40)),
 ]
 
 # JC follows ParT (Qu+ 2022, Tab.2). Standard signals @ 0.30 / 0.50;

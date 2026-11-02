@@ -4,7 +4,7 @@ Official code release for the paper.
 
 ## Overview
 
-JetCoRD distills two large teacher models (GN2 for ATLAS b/c-tagging, ParT for JetClass 10-class tagging) into a single tiny student (~82k parameters) that serves both domains simultaneously. The student sees only the teacher's frozen 128-d jet embedding + logits — not the raw constituent data — making it 85× smaller than the combined teachers (~7M → 82k trainable params).
+JetCoRD distills two large teacher models (GN2 for ATLAS b/c-tagging, ParT for JetClass 10-class tagging) into a single tiny student (~82k parameters) that serves both domains simultaneously. The student sees only the teacher's frozen 128-d jet embedding + logits — not the raw constituent data — making it ~45× smaller than the combined teachers (~3.69M = 1.55M GN2 + 2.14M ParT → 82k trainable params).
 
 ### Key architectural innovations
 
