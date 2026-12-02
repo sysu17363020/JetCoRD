@@ -1,0 +1,124 @@
+{
+  "classes": [
+    "QCD",
+    "Hbb",
+    "Hcc",
+    "Hgg",
+    "H4q",
+    "Hqql",
+    "Zqq",
+    "Wqq",
+    "Tbqq",
+    "Tbl"
+  ],
+  "n_seeds": 10,
+  "student_runs": [
+    {
+      "path": "distill/runs/v2_algo/PCG_s1/best.pt.testeval.raw.json",
+      "sha256_16": "fec6f8c0af502818"
+    },
+    {
+      "path": "distill/runs/v2_algo/PCG_s10/best.pt.testeval.raw.json",
+      "sha256_16": "a6d44875820b721a"
+    },
+    {
+      "path": "distill/runs/v2_algo/PCG_s2/best.pt.testeval.raw.json",
+      "sha256_16": "885039246b82f055"
+    },
+    {
+      "path": "distill/runs/v2_algo/PCG_s3/best.pt.testeval.raw.json",
+      "sha256_16": "2efa2fad5592ddd3"
+    },
+    {
+      "path": "distill/runs/v2_algo/PCG_s4/best.pt.testeval.raw.json",
+      "sha256_16": "56244fe7e166acd3"
+    },
+    {
+      "path": "distill/runs/v2_algo/PCG_s5/best.pt.testeval.raw.json",
+      "sha256_16": "9f9e2129fef10e8c"
+    },
+    {
+      "path": "distill/runs/v2_algo/PCG_s6/best.pt.testeval.raw.json",
+      "sha256_16": "4698b02ad2d45702"
+    },
+    {
+      "path": "distill/runs/v2_algo/PCG_s7/best.pt.testeval.raw.json",
+      "sha256_16": "d67b564a7475fe3c"
+    },
+    {
+      "path": "distill/runs/v2_algo/PCG_s8/best.pt.testeval.raw.json",
+      "sha256_16": "39dd9ba7852d6dc9"
+    },
+    {
+      "path": "distill/runs/v2_algo/PCG_s9/best.pt.testeval.raw.json",
+      "sha256_16": "9e875e96acf22501"
+    }
+  ],
+  "offset_source": "distill/runs/p2_teacher_offset_baseline.json",
+  "offset_source_sha256_16": "4d30075cfd387675",
+  "student_delta_pp": {
+    "QCD": 0.38103999999999916,
+    "Hbb": 0.23976000000000441,
+    "Hcc": 0.014170000000001126,
+    "Hgg": -0.7529149999999983,
+    "H4q": 0.7986050000000011,
+    "Hqql": -0.03435499999999814,
+    "Zqq": -0.2708150000000009,
+    "Wqq": -0.31277999999999695,
+    "Tbqq": 0.05641499999999411,
+    "Tbl": 0.010379999999996503
+  },
+  "student_se_pp": {
+    "QCD": 0.04994370041467783,
+    "Hbb": 0.025223560194566248,
+    "Hcc": 0.030345302766655573,
+    "Hgg": 0.07252173354320128,
+    "H4q": 0.074754827956312,
+    "Hqql": 0.007302166535427225,
+    "Zqq": 0.08748858212805692,
+    "Wqq": 0.07690025762129885,
+    "Tbqq": 0.016125407919043946,
+    "Tbl": 0.004287690390978905
+  },
+  "student_z": {
+    "QCD": 7.629390630575228,
+    "Hbb": 9.50539884737026,
+    "Hcc": 0.46695859682018376,
+    "Hgg": -10.381922262675726,
+    "H4q": 10.682988936403138,
+    "Hqql": -4.704768075792473,
+    "Zqq": -3.095432494306621,
+    "Wqq": -4.067346582118175,
+    "Tbqq": 3.4985161481322002,
+    "Tbl": 2.4208837517362554
+  },
+  "offset_delta_pp": {
+    "QCD": 0.3286000000000011,
+    "Hbb": 0.039599999999995195,
+    "Hcc": 0.11280000000000179,
+    "Hgg": -1.1410000000000031,
+    "H4q": 0.4186000000000023,
+    "Hqql": 0.14759999999999218,
+    "Zqq": 0.048800000000004395,
+    "Wqq": -0.055600000000000094,
+    "Tbqq": 0.22199999999999998,
+    "Tbl": -0.12660000000001004
+  },
+  "residual_pp": {
+    "QCD": 0.052439999999998044,
+    "Hbb": 0.20016000000000922,
+    "Hcc": -0.09863000000000066,
+    "Hgg": 0.3880850000000048,
+    "H4q": 0.3800049999999988,
+    "Hqql": -0.18195499999999032,
+    "Zqq": -0.3196150000000053,
+    "Wqq": -0.25717999999999686,
+    "Tbqq": -0.16558500000000587,
+    "Tbl": 0.13698000000000654
+  },
+  "pearson_r": 0.8192117975257681,
+  "mean_abs_residual_pp": 0.21806350000000166,
+  "max_abs_residual_pp": 0.3880850000000048,
+  "same_sign": 7,
+  "n_classes": 10
+}

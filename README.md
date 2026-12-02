@@ -74,6 +74,25 @@ python tools/eval_tiny_test.py runs/run01/best.pt \
     --jc-test    distill/cache/teacher_part_test.h5
 ```
 
+## Referee control: per-class offset baseline
+
+The second revision adds a ten-parameter per-class offset to the teacher logits,
+fitted on the validation split (labels used only there) and evaluated on the test
+split. By construction it leaves every one-vs-one working point exactly unchanged.
+
+```bash
+python tools/p2_teacher_offset_baseline.py \
+    --val-cache  distill/cache/teacher_part_val.h5 \
+    --test-cache distill/cache/teacher_part_test.h5 \
+    --out        results/p2_teacher_offset_fit.json
+python tools/p2_table5b.py      # ten-seed student deltas vs the offset
+```
+
+Result (JetClass, 5M test jets): all 19 one-vs-one working points are unchanged;
+the offset reproduces the student's per-class pattern with r = 0.82, a mean
+absolute residual of 0.22 pp (max 0.39 pp), and the same sign on 7 of 10 classes.
+`results/p2_table5b.json` is the single numeric source for Table 5b.
+
 ## Configs
 
 | Config | Description |
